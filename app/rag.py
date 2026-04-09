@@ -84,7 +84,7 @@ def build_retriever():
     """构建检索器，如果已有向量库则直接加载，否则从 data/ 目录下的 .md 文件创建新库"""
     if not os.path.exists(PERSIST_DIR):
         # 检查 data/ 目录是否存在
-        md_files = glob("data/*.md")
+        md_files = glob.glob("data/*.md")
         # 检查 data/ 目录下是否有 .md 文件
         if not md_files:
             print("警告：data 目录下没有 .md 文件，无法构建知识库。检索器返回 None。")

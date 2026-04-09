@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import uuid
 import base64
@@ -8,7 +9,8 @@ from sseclient import SSEClient
 
 st.set_page_config(page_title="减肥智能体控制台", layout="wide")
 
-DEFAULT_BASE_URL = "http://127.0.0.1:8000"
+API_BASE = os.environ.get("API_BASE_URL", "https://ai-agent-hzj0.onrender.com")
+DEFAULT_BASE_URL = API_BASE.rstrip("/")
 
 def gen_thread_id() -> str:
     return f"u_{int(time.time())}_{uuid.uuid4().hex[:8]}"
@@ -122,7 +124,7 @@ with col_left:
             payload["image_data"] = base64_str
         
         try:
-            res = post_json(st.session_state.base_url, "/chat", payload, timeout=90)
+            res = post_json(st.session_state.base_url.rstrip("/"), "/chat", payload, timeout=90)
             answer = res.get("answer", "")
         except Exception as e:
             answer = f"请求失败：{e}"
@@ -144,7 +146,7 @@ with col_left:
     stream_text = st.text_input("流式输入", value="给我一份今天的减脂建议，简单可执行。")
     if st.button("开始流式"):
         payload = {"query": stream_text, "thread_id": st.session_state.thread_id}
-        url = f"{st.session_state.base_url}/chat/stream"
+        url = f"{st.session_state.base_url.rstrip('/')}/chat/stream"
         placeholder = st.empty()
         buf = ""
         try:
@@ -190,7 +192,7 @@ with col_right:
     if st.button("检查今日打卡"):
         try:
             res = post_json(
-                st.session_state.base_url,
+                st.session_state.base_url.rstrip("/"),
                 "/chat",
                 {"query": "我今天打卡了吗？", "thread_id": st.session_state.thread_id},
                 timeout=30

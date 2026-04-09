@@ -2,6 +2,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import Any, Optional
 from app.models import Query, Answer
 from app.agent import llm, tools, system_prompt
 from langgraph.prebuilt import create_react_agent
@@ -94,6 +96,15 @@ app.add_middleware(
 async def root():
     return {"message": "Hello World"}
 
+class ChatMessageRequest(BaseModel):
+    message: str
+    thread_id: Optional[str] = None
+    image_data: Optional[str] = None
+
+class ChatMessageResponse(BaseModel):
+    response: str
+    answer: str
+
 def _format_image_analysis(raw_result: str) -> str:
     try:
         data = json.loads(raw_result)
@@ -104,21 +115,41 @@ def _format_image_analysis(raw_result: str) -> str:
     except:
         return raw_result
 
-@app.post("/chat", response_model=Answer)
-async def chat(query: Query, request: Request):
-    print(f"[REQ] thread_id={query.thread_id}, query={query.query[:50] if query.query else ''}")
+@app.post("/chat", response_model=ChatMessageResponse)
+async def chat(payload: Any, request: Request):
+    # 兼容两种请求体：
+    # 1) {"message": "..."}  (前端部署用)
+    # 2) {"query": "...", "thread_id": "...", "image_data": "..."} (旧版)
+    if isinstance(payload, dict) and ("message" in payload or "query" in payload or "image_data" in payload):
+        message = payload.get("message") or payload.get("query") or ""
+        thread_id = payload.get("thread_id")
+        image_data = payload.get("image_data")
+    else:
+        # 兜底尝试用 Query（避免 FastAPI 解析差异）
+        try:
+            q = Query.model_validate(payload)
+            message = q.query or ""
+            thread_id = q.thread_id
+            image_data = q.image_data
+        except Exception:
+            message = ""
+            thread_id = None
+            image_data = None
+
+    thread_id = thread_id or "default_thread"
+    query = message
+    print(f"[REQ] thread_id={thread_id}, query={query[:50] if query else ''}")
     async with request_semaphore:
         agent_executor = request.app.state.agent_executor
-        thread_id = query.thread_id or "default_thread"
         config = {"configurable": {"thread_id": thread_id}}
 
         # 处理图片分析
         image_analysis_text = None
-        if query.image_data:
+        if image_data:
             try:
                 # 关键修正：使用 .ainvoke() 并传入字典参数
                 raw_result = await estimate_calories_from_image.ainvoke(
-                    {"image_data": query.image_data, "config": config}
+                    {"image_data": image_data, "config": config}
                 )
                 image_analysis_text = _format_image_analysis(raw_result)
                 print(f"[DEBUG] 图片分析结果: {image_analysis_text[:200]}...")
@@ -128,8 +159,8 @@ async def chat(query: Query, request: Request):
 
         # 构建用户消息
         user_content = []
-        if query.query:
-            user_content.append({"type": "text", "text": query.query})
+        if query:
+            user_content.append({"type": "text", "text": query})
 
         if image_analysis_text:
             analysis_msg = f"\n[系统识别结果]：\n{image_analysis_text}"
@@ -139,11 +170,13 @@ async def chat(query: Query, request: Request):
                 user_content.append({"type": "text", "text": analysis_msg})
 
         if not user_content:
-            return Answer(answer="请提供问题或图片。")
+            msg = "请提供问题或图片。"
+            return ChatMessageResponse(response=msg, answer=msg)
 
         # 如果只有图片且没有文字，直接返回分析结果
-        if image_analysis_text and not query.query:
-            return Answer(answer=f"📸 图片分析结果：\n{image_analysis_text}")
+        if image_analysis_text and not query:
+            msg = f"📸 图片分析结果：\n{image_analysis_text}"
+            return ChatMessageResponse(response=msg, answer=msg)
 
         # 注入动态上下文
         dynamic_context = await build_dynamic_context(thread_id)
@@ -166,15 +199,17 @@ async def chat(query: Query, request: Request):
                 print(f"[DEBUG] tool_calls: {last_msg.tool_calls}")
         except asyncio.TimeoutError:
             print("[ERROR] ainvoke 超时")
-            return Answer(answer="请求超时，请稍后重试。")
+            msg = "请求超时，请稍后重试。"
+            return ChatMessageResponse(response=msg, answer=msg)
         except Exception as e:
             print(f"[ERROR] ainvoke 异常: {e}")
             import traceback
             traceback.print_exc()
-            return Answer(answer=f"后端处理出错：{e}")
+            msg = f"后端处理出错：{e}"
+            return ChatMessageResponse(response=msg, answer=msg)
 
         answer = last_msg.content if isinstance(last_msg.content, str) else str(last_msg.content)
-        return Answer(answer=answer)
+        return ChatMessageResponse(response=answer, answer=answer)
 
 @app.post("/chat/stream")
 async def chat_stream(query: Query, request: Request):
